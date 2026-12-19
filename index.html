@@ -88,7 +88,7 @@ canvas{display:block;width:100%;height:100%;cursor:pointer;touch-action:pan-y}
 #bar{max-width:27vw;text-overflow:ellipsis}
 @media(max-width:720px){#bar{max-width:calc(100vw - 254px)}}
 @media(max-width:470px){.transport>.inline{order:4;flex-basis:100%;justify-content:center}#bar{max-width:100%;width:100%;text-align:center}.meter{max-width:125px}}
-</style>
+#audioRoute[hidden]{display:none}</style>
 <header><img id="title" alt="妈妈，我的玫瑰花要死了 · Allegro Choir 混声四部合唱"></header>
 <main>
 <div class="transport">
@@ -117,7 +117,7 @@ canvas{display:block;width:100%;height:100%;cursor:pointer;touch-action:pan-y}
   <select id="from" aria-label="循环起始小节"></select>至<select id="to" aria-label="循环结束小节"></select>小节
  </div>
 </div>
-<div class="status"><div id="message" role="status"></div><div id="hint"><svg viewBox="0 0 24 24"><path d="m5 3 15 10-7 1-3 7z"/></svg>点谱跳到歌曲段落开头 · 点声部可独唱<span class="wide"> · 空格播放 / 暂停</span><span class="extra"> · 伴奏从 0:33 进入</span></div></div>
+<div class="status"><div id="message" role="status"></div><button type="button" id="audioRoute" class="switch" style="font-size:13px;min-height:32px;padding:4px 10px" hidden>无声？切换播放方式</button><div id="hint"><svg viewBox="0 0 24 24"><path d="m5 3 15 10-7 1-3 7z"/></svg>点谱跳到歌曲段落开头 · 点声部可独唱<span class="wide"> · 空格播放 / 暂停</span><span class="extra"> · 伴奏从 0:33 进入</span></div></div>
 <footer style="text-align:center;color:var(--dim);font-size:12px;padding:4px 10px 12px">AI 合成演唱 · 试作音 Demo、Alemon · DiffSinger</footer>
 </main>
 <noscript>请下载后用 Google Chrome 打开此 HTML 文件，并启用 JavaScript。</noscript>
@@ -218,7 +218,7 @@ async function prepare(){
   buffers.push(audio);tag.remove();loaded++;refresh();
  }
  buffers.push(pulseBuffer());
- const out=context.createGain();out.gain.value=.92;out.connect(context.destination);
+ const out=masterOutput=context.createGain();out.gain.value=.92;out.connect(context.destination);
  channels=buffers.map((_,i)=>{const g=context.createGain();g.gain.value=level(i);g.connect(out);return g});
  ready=true;
 }
@@ -244,13 +244,45 @@ function run(){
  });
  playing=true;refresh();tick();
 }
+let masterOutput,mediaOutput,player,alternate=false;
+function musicSession(){
+ try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch(_){}
+}
+function directOutput(){
+ masterOutput.disconnect();masterOutput.connect(context.destination);
+ if(player)player.pause();
+ alternate=false;
+ $('audioRoute').textContent='无声？切换播放方式';
+}
+$('audioRoute').onclick=async()=>{
+ if(!ready||loading)return;
+ const btn=$('audioRoute');
+ btn.disabled=true;error='';
+ try{
+  musicSession();
+  if(alternate){directOutput();return}
+  if(!mediaOutput){
+   mediaOutput=context.createMediaStreamDestination();
+   player=new Audio();player.setAttribute('playsinline','');player.srcObject=mediaOutput.stream;
+  }
+  masterOutput.disconnect();masterOutput.connect(mediaOutput);
+  await Promise.all([context.resume(),player.play()]);
+  alternate=true;btn.textContent='恢复默认播放方式';
+ }catch(ex){
+  directOutput();error='已恢复默认播放，请检查设备的媒体音量和输出设备。';
+ }finally{btn.disabled=false;refresh()}
+};
 async function togglePlay(){
  if(loading)return;
- if(playing){position=getTime();silence();refresh();draw(position);return}
+ if(playing){position=getTime();silence();if(alternate)player.pause();refresh();draw(position);return}
  loading=true;error='';refresh();
  try{
+  musicSession();
   if(!context)context=new AudioContext({sampleRate:matchMedia('(max-width: 760px)').matches?24000:32000});
-  await context.resume();await prepare();loading=false;run();
+  if(alternate&&player.paused)await player.play();
+  await context.resume();await prepare();
+  $('audioRoute').hidden=typeof context.createMediaStreamDestination!=='function';
+  loading=false;run();
  }catch(ex){loading=false;silence();error='播放失败，请用 Chrome 打开完整文件后重试。'+ex.message;refresh()}
 }
 function jump(t){
@@ -373,7 +405,7 @@ canvas.onpointermove=e=>{if(!playing&&e.pointerType==='mouse'){const i=hit(e);if
 canvas.onpointerleave=()=>{hover=-1;if(!playing)draw(position)};
 function tick(){
  const t=getTime();draw(t);
- if(t>=end){silence();position=end;refresh();return}
+ if(t>=end){silence();if(alternate)player.pause();position=end;refresh();return}
  frame=requestAnimationFrame(tick);
 }
 // Return focus to the page after mouse selection so Space remains a transport key.
